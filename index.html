@@ -6,6 +6,7 @@
 <title>Balde</title>
 <meta name="claude:search" content="Balde é um jogo de festa para celular em que cada pessoa coloca palavras num balde e os times tentam adivinhá-las em três rodadas: descrever, uma palavra só e mímica. O app mostra a palavra para quem está jogando, conta o tempo, deixa o líder do outro time validar os acertos e soma os pontos de cada time. Parecido com Fishbowl, Salad Bowl ou Celebrity.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
+<script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js" onerror="this.onerror=null;var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js';document.head.appendChild(s)"></script>
 <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;700;800&display=swap" rel="stylesheet">
 <style>
 :root{color-scheme:dark;--bg:#1d1a4a;--bg2:#2a2566;--card:#332d78;--ink:#fff;--mute:#c9c4f2;--acc:#ffcc33;--red:#ff5a5f;--ok:#3ddc84}
@@ -50,7 +51,7 @@ label{font-size:15px;color:var(--mute);display:flex;flex-direction:column;gap:4p
 .score b{font-size:22px;text-align:right}
 .score .h{font-size:13px;color:var(--mute);text-align:right}
 .big{font-size:40px;font-weight:800;line-height:1}
-.chk{display:flex;align-items:center;gap:12px;background:var(--bg2);border-radius:14px;padding:8px 12px;min-height:52px;font-size:19px}
+.chk{display:flex;flex-direction:row;align-items:center;gap:12px;background:var(--bg2);border-radius:14px;padding:8px 12px;min-height:52px;font-size:19px}
 .chk input{width:26px;height:26px;min-height:0;accent-color:var(--ok);flex:none}
 .chk.off span{text-decoration:line-through;opacity:.55}
 .list{display:flex;flex-direction:column;gap:8px}
@@ -118,8 +119,8 @@ const V={};
 V.home=()=>`
 <div class="hero">${BUCKET}<h1>Balde</h1>
 <p class="mute">Cada um põe palavras no balde. Três rodadas: descrever, uma palavra, mímica. Ganha o time que acertar mais.</p></div>
-<button class="main" data-a="newgame">Criar jogo neste celular</button>
-${ROOM?`<button data-a="tojoin">Entrar numa sala (mandar minhas palavras)</button>`:''}
+<button class="main" data-a="newgame">Jogar num celular só</button>
+<button data-o="open">Sala online: cada um no seu celular</button>
 ${hasGame()?`<button class="ghost" data-a="resume">Continuar jogo salvo</button>`:''}
 <details class="card"><summary><b>Como funciona</b></summary>
 <ol class="rules small">
@@ -181,7 +182,7 @@ ${Array.from({length:S.per},(_,i)=>`<input id="w${i}" maxlength="40" autocomplet
 </form>`;
 };
 
-const roundHead=()=>`<div class="row"><span class="pill">Rodada ${S.round+1} de 3</span><h2 class="grow">${ROUNDS[S.round].n}</h2><span class="pill">${S.pool.length} no balde</span></div>`;
+const roundHead=()=>`<div class="row"><span class="pill">Rodada ${S.round+1} de 3</span><span class="grow"></span><span class="pill">${S.pool.length} no balde</span></div><h2>${ROUNDS[S.round].n}</h2>`;
 
 V.ready=()=>{
   const {t,p}=S.cur;
@@ -282,6 +283,7 @@ const hasGame=()=>{try{const g=JSON.parse(localStorage.getItem(KEY)||'null');ret
 
 /* ---------- render ---------- */
 function render(){
+  if(window.BALDE_ONLINE) return;
   const f=V[S.phase]||V.home;
   app.innerHTML=f();
   save();
@@ -491,6 +493,7 @@ app.addEventListener('click',e=>{
   A[a]&&A[a]();
 });
 
+window.baldeHome=()=>{window.BALDE_ONLINE=false;go('home');};
 /* ---------- boot ---------- */
 function restore(){
   if(S.phase==='play'){
@@ -517,5 +520,492 @@ if(window.claude?.use){
 }
 }
 </script>
+<script>
+/* ================= Sala online: cada um no seu celular =================
+   Os celulares conversam por um servidor MQTT público (sem login).
+   O celular de quem cria a sala guarda o estado do jogo e repassa para todos. */
+{
+const app=document.getElementById('app');
+const dlg=document.getElementById('dlg');
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const TC=['#ffcc33','#4fd1ff','#ff6fa8','#8ef36b'];
+const ROUNDS=[
+  {n:'Descrever',d:'Explique a palavra sem dizer a palavra (nem pedaços dela). O time chuta à vontade.'},
+  {n:'Uma palavra',d:'Você só pode dizer UMA palavra como dica para cada palavra.'},
+  {n:'Mímica',d:'Proibido falar ou fazer som. Só gestos e mímica.'}
+];
+const QS=new URLSearchParams(location.search);
+const BROKER=QS.get('broker')||'wss://broker.hivemq.com:8884/mqtt';
+const TOPIC=(c,x)=>'balde-jogo/v1/'+c+'/'+x;
+const OKEY='balde-online-v1';
+const rid=()=>Math.random().toString(36).slice(2,10);
+const mkCode=()=>Array.from({length:4},()=>'ABCDEFGHJKLMNPQRSTUVWXYZ'[Math.random()*24|0]).join('');
+const shuffle=a=>{for(let i=a.length-1;i>0;i--){const j=Math.random()*(i+1)|0;[a[i],a[j]]=[a[j],a[i]]}return a};
+const clean=(x,n)=>String(x??'').replace(/[\u0000-\u001f]/g,'').trim().slice(0,n);
+const ls={get:k=>{try{return JSON.parse(localStorage.getItem(k)||'null')}catch(e){return null}},set:(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}},del:k=>{try{localStorage.removeItem(k)}catch(e){}}};
+
+/* ---- estado deste celular ---- */
+let O=Object.assign({screen:'entry',code:'',id:'',name:'',isHost:false,words:[],sent:false,err:''},ls.get(OKEY)||{});
+let G=null;            // estado do jogo (vindo do anfitrião)
+let H=null;            // só no anfitrião: {G, W}
+let client=null, conn='desligado', turn=null, judgeKeep=null, seenPlay={}, lastHi=0, lastW=0, lastEnd=0, pending=false;
+const saveO=()=>ls.set(OKEY,{screen:O.screen,code:O.code,id:O.id,name:O.name,isHost:O.isHost,words:O.words,sent:O.sent});
+
+/* ---- helpers de jogo ---- */
+const me=()=>G&&G.pl[O.id];
+const pn=id=>(G&&G.pl[id]?G.pl[id].n:'?');
+const teamOf=id=>(G&&G.pl[id]?G.pl[id].t:-1);
+const tp=(g,t)=>Object.keys(g.pl).filter(i=>g.pl[i].t===t).sort((a,b)=>g.pl[a].j-g.pl[b].j);
+const totals=g=>g.teams.map((_,t)=>g.sc.reduce((a,r)=>a+(r[t]||0),0));
+const judgesOf=g=>g.cur?g.teams.map((tm,t)=>t).filter(t=>t!==g.cur.t).map(t=>g.teams[t].l).filter(Boolean):[];
+const isJudge=g=>judgesOf(g).includes(O.id);
+
+/* ================= conexão ================= */
+function connect(){
+  if(client) return;
+  if(!window.mqtt){conn='erro';O.err='Não foi possível carregar a conexão. Confira a internet e recarregue.';draw();return;}
+  conn='conectando';
+  client=mqtt.connect(BROKER,{clientId:'balde_'+rid(),clean:true,connectTimeout:10000,reconnectPeriod:2000,keepalive:30});
+  client.on('connect',()=>{
+    conn='ok';
+    client.subscribe(TOPIC(O.code,'s'),{qos:1});
+    if(O.isHost){client.subscribe(TOPIC(O.code,'u'),{qos:1});publishState();}
+    else sendHi(true);
+    draw();
+  });
+  client.on('reconnect',()=>{conn='reconectando';draw();});
+  client.on('offline',()=>{conn='reconectando';draw();});
+  client.on('error',()=>{});
+  client.on('message',(topic,buf)=>{
+    let m;try{m=JSON.parse(buf.toString())}catch(e){return}
+    if(!m||typeof m!=='object') return;
+    if(topic.endsWith('/s')){ if(!O.isHost) onState(m); }
+    else if(O.isHost) hostHandle(m);
+  });
+  setTimeout(()=>{if(conn==='conectando'){O.err='Demorando para conectar. Se estiver no app do claude.ai, abra o link do site no navegador do celular.';draw();}},9000);
+}
+function disconnect(){try{client&&client.end(true)}catch(e){}client=null;conn='desligado';}
+function send(m){
+  m.id=O.id;
+  if(O.isHost){hostHandle(m);return;}
+  if(client&&conn==='ok') client.publish(TOPIC(O.code,'u'),JSON.stringify(m),{qos:1});
+}
+function sendHi(force){
+  if(!O.name) return;
+  if(!force&&Date.now()-lastHi<3000) return;
+  lastHi=Date.now();send({t:'hi',n:O.name});
+}
+
+/* ================= anfitrião ================= */
+function hostNew(){
+  const G0={code:O.code,host:O.id,phase:'lobby',per:5,secs:60,teams:[{n:'Time A',l:null},{n:'Time B',l:null}],pl:{},seq:0,wc:{},pool:[],round:0,sc:[[0,0],[0,0],[0,0]],nx:[0,0],cur:null,k:0,live:0,gs:[],v:0};
+  H={G:G0,W:{}};
+  addPlayer(O.id,O.name);
+}
+function hostSave(){ls.set('balde-host-'+O.code,H);}
+function publishState(){
+  if(client&&conn==='ok') client.publish(TOPIC(O.code,'s'),JSON.stringify(H.G),{qos:1,retain:true});
+}
+function commit(){H.G.v++;hostSave();publishState();onState(H.G);}
+function addPlayer(id,n){
+  const g=H.G;
+  if(!g.pl[id]){
+    const counts=g.teams.map((_,t)=>tp(g,t).length);
+    const t=counts.indexOf(Math.min(...counts));
+    g.pl[id]={n,t,j:++g.seq};
+    if(!g.teams[t].l) g.teams[t].l=id;
+    if(g.cur) {/* entra na rotação naturalmente */}
+  } else g.pl[id].n=n;
+}
+function allWordsH(){
+  const seen=new Set(),out=[];
+  Object.keys(H.W).forEach(id=>{if(!H.G.pl[id])return;H.W[id].forEach(w=>{const k=w.toLowerCase();if(w&&!seen.has(k)){seen.add(k);out.push(w)}})});
+  return out;
+}
+function fixLeaders(){
+  const g=H.G;
+  g.teams.forEach((tm,t)=>{const ids=tp(g,t);if(!ids.includes(tm.l))tm.l=ids[0]||null;});
+}
+function setCur(){
+  const g=H.G;
+  for(let n=0;n<g.teams.length;n++){
+    const t=(g.tt+n)%g.teams.length, ids=tp(g,t);
+    if(ids.length){g.tt=t;g.cur={id:ids[g.nx[t]%ids.length],t};return;}
+  }
+  g.cur=null;
+}
+function advance(){
+  const g=H.G,t=g.cur?g.cur.t:0;
+  g.nx[t]=(g.nx[t]+1);
+  g.tt=(t+1)%g.teams.length;
+  setCur();g.k++;
+}
+function hostHandle(m){
+  const g=H.G, id=String(m.id||'');
+  if(!/^[a-z0-9]{4,20}$/.test(id)) return;
+  switch(m.t){
+    case 'hi': {const n=clean(m.n,24);if(!n)return;addPlayer(id,n);fixLeaders();commit();break;}
+    case 'words': {
+      if(!g.pl[id]||!Array.isArray(m.w)) return;
+      const w=m.w.map(x=>clean(x,40)).filter(Boolean).slice(0,15);
+      H.W[id]=w;g.wc[id]=w.length;commit();break;}
+    case 'start': if(g.phase==='ready'&&g.cur&&g.cur.id===id&&m.k===g.k){g.phase='play';g.live=0;g.gs=[];commit();} break;
+    case 'prog': if(g.phase==='play'&&m.k===g.k&&g.cur.id===id){g.live=Math.max(0,m.n|0);commit();} break;
+    case 'end': if(g.phase==='play'&&m.k===g.k&&g.cur.id===id){
+      const inPool=new Set(g.pool);const seen=new Set();
+      g.gs=(Array.isArray(m.g)?m.g:[]).map(x=>clean(x,40)).filter(x=>inPool.has(x)&&!seen.has(x)&&seen.add(x));
+      g.live=g.gs.length;g.phase='review';commit();} break;
+    case 'judge': if(g.phase==='review'&&m.k===g.k&&(judgesOf(g).includes(id)||id===g.host)&&Array.isArray(m.keep)){
+      const keep=g.gs.filter((w,i)=>m.keep[i]!==false);
+      const ks=new Set(keep);
+      g.pool=shuffle(g.pool.filter(w=>!ks.has(w)));
+      g.sc[g.round][g.cur.t]=(g.sc[g.round][g.cur.t]||0)+keep.length;
+      g.gs=[];g.live=0;
+      advance();
+      g.phase=g.pool.length?'ready':'roundEnd';
+      commit();} break;
+  }
+}
+const HA={
+  move:id=>{const g=H.G;if(!g.pl[id])return;g.pl[id].t=(g.pl[id].t+1)%g.teams.length;fixLeaders();commit();},
+  leader:id=>{const g=H.G;const t=teamOf(id);if(t<0)return;g.teams[t].l=id;commit();},
+  kick:id=>{const g=H.G;if(id===g.host)return;delete g.pl[id];delete g.wc[id];delete H.W[id];fixLeaders();if(g.cur&&g.cur.id===id&&['ready'].includes(g.phase)){setCur();}commit();},
+  shuffleTeams:()=>{const g=H.G;const ids=shuffle(Object.keys(g.pl));ids.forEach((id,i)=>{g.pl[id].t=i%g.teams.length;g.pl[id].j=i+1;});g.teams.forEach(t=>t.l=null);fixLeaders();commit();},
+  addTeam:()=>{const g=H.G;if(g.teams.length>=4)return;g.teams.push({n:'Time '+'ABCD'[g.teams.length],l:null});g.sc.forEach(r=>r.push(0));g.nx.push(0);commit();},
+  rmTeam:()=>{const g=H.G;if(g.teams.length<=2)return;const last=g.teams.length-1;g.teams.pop();g.sc.forEach(r=>r.pop());g.nx.pop();Object.values(g.pl).forEach(p=>{if(p.t===last)p.t=0;});fixLeaders();commit();},
+  toWords:()=>{const g=H.G;const bad=g.teams.find((tm,t)=>tp(g,t).length<2);if(bad){O.err=bad.n+' precisa de pelo menos 2 pessoas.';draw();return;}O.err='';g.phase='words';commit();},
+  toLobby:()=>{H.G.phase='lobby';commit();},
+  startGame:()=>{
+    const g=H.G;const words=allWordsH();
+    if(!words.length){O.err='Ninguém mandou palavras ainda.';draw();return;}
+    const bad=g.teams.find((tm,t)=>tp(g,t).length<2);if(bad){O.err=bad.n+' precisa de pelo menos 2 pessoas.';draw();return;}
+    const go=()=>{O.err='';g.round=0;g.sc=[0,1,2].map(()=>g.teams.map(()=>0));g.nx=g.teams.map(()=>0);g.tt=0;g.pool=shuffle(words);setCur();g.k++;g.phase='ready';commit();};
+    const missing=Object.keys(g.pl).filter(id=>!g.wc[id]).map(pn);
+    if(missing.length) ask('Ainda sem palavras: '+missing.join(', ')+'. Começar mesmo assim com '+words.length+' palavras?','Começar',go); else go();
+  },
+  skipTurn:()=>{const g=H.G;if(!['ready','play'].includes(g.phase))return;g.live=0;g.gs=[];advance();g.phase='ready';commit();},
+  nextRound:()=>{const g=H.G;g.round++;g.pool=shuffle(allWordsH());g.k++;setCur();g.phase='ready';commit();},
+  final:()=>{H.G.phase='final';commit();},
+  again:()=>{const g=H.G;g.phase='words';commit();HA.startGame();}
+};
+
+/* ================= todos os celulares ================= */
+function onState(g){
+  if(!g||typeof g!=='object'||!g.pl||!Array.isArray(g.teams)) return;
+  if(G&&g.v<G.v&&g.code===G.code&&g.host===G.host) return;
+  const prevPhase=G?G.phase:null;
+  G=g;
+  if(G.phase==='play'&&!seenPlay[G.k]) seenPlay[G.k]=Date.now();
+  if(G.phase!=='review') judgeKeep=null;
+  if(turn&&turn.k!==G.k) {turn=null;ls.del('balde-turn-'+O.code);}
+  if(!O.isHost){
+    if(!me()&&O.name) sendHi(false);
+    if(me()&&O.sent&&!G.wc[O.id]&&Date.now()-lastW>3000){lastW=Date.now();send({t:'words',w:O.words.filter(Boolean)});}
+    if(turn&&turn.done&&G.phase==='play'&&G.k===turn.k&&Date.now()-lastEnd>3000){lastEnd=Date.now();send({t:'end',k:turn.k,g:turn.g});}
+  }
+  if(prevPhase!==G.phase&&G.phase==='review'&&G.cur&&G.cur.id===O.id) buzz();
+  const a=document.activeElement;
+  if(a&&app.contains(a)&&a.tagName==='INPUT'&&prevPhase===G.phase){pending=true;updateLive();return;}
+  draw();
+}
+
+/* ---- vez de quem está jogando (roda neste celular) ---- */
+function startMyTurn(){
+  if(!G||!G.cur||G.cur.id!==O.id) return;
+  turn={k:G.k,pool:shuffle(G.pool.slice()),g:[],end:Date.now()+G.secs*1000,done:false};
+  turn.word=turn.pool.pop();
+  ls.set('balde-turn-'+O.code,turn);
+  send({t:'start',k:G.k});
+  wake();beep(660,.08);
+  draw();
+}
+function hit(){
+  if(!turn||turn.done) return;
+  turn.g.push(turn.word);beep(990,.06);
+  turn.word=turn.pool.length?turn.pool.pop():null;
+  ls.set('balde-turn-'+O.code,turn);
+  send({t:'prog',k:turn.k,n:turn.g.length});
+  if(turn.word==null){finishTurn();return;}
+  draw();
+}
+function skip(){
+  if(!turn||turn.done||!turn.pool.length) return;
+  const w=turn.word;turn.word=turn.pool.pop();turn.pool.unshift(w);
+  ls.set('balde-turn-'+O.code,turn);draw();
+}
+function finishTurn(){
+  if(!turn||turn.done) return;
+  turn.done=true;ls.set('balde-turn-'+O.code,turn);
+  lastEnd=Date.now();send({t:'end',k:turn.k,g:turn.g});
+  buzz();draw();
+}
+setInterval(()=>{
+  if(turn&&!turn.done&&Date.now()>=turn.end) finishTurn();
+  updateLive();
+  if(!O.isHost&&G&&conn==='ok') onStateTick();
+},250);
+function onStateTick(){
+  if(turn&&!turn.done&&G.phase==='ready'&&G.k===turn.k&&Date.now()-(turn.st||0)>3000){turn.st=Date.now();send({t:'start',k:turn.k});}
+  if(!me()&&O.name) sendHi(false);
+  if(turn&&turn.done&&G.phase==='play'&&G.k===turn.k&&Date.now()-lastEnd>3000){lastEnd=Date.now();send({t:'end',k:turn.k,g:turn.g});}
+}
+function updateLive(){
+  const tm=document.getElementById('otm');if(!tm||!G)return;
+  let left;
+  if(turn&&turn.k===G.k&&!turn.done) left=turn.end-Date.now();
+  else left=(seenPlay[G.k]||Date.now())+G.secs*1000-Date.now();
+  left=Math.max(0,left);
+  const s=Math.ceil(left/1000);
+  if(tm.textContent!==String(s)){tm.textContent=s;tm.classList.toggle('low',left<10000);if(turn&&!turn.done&&s<=5&&s>0)beep(880,.05);}
+  const tb=document.getElementById('otb');if(tb)tb.style.width=(left/(G.secs*1000)*100)+'%';
+  const lv=document.getElementById('olive');if(lv)lv.textContent=G.live;
+}
+
+/* ---- som / tela ---- */
+let AC=null;
+function beep(f,d){try{AC=AC||new (window.AudioContext||window.webkitAudioContext)();const o=AC.createOscillator(),gn=AC.createGain();o.frequency.value=f;gn.gain.value=.15;o.connect(gn).connect(AC.destination);o.start();o.stop(AC.currentTime+d);}catch(e){}}
+function buzz(){beep(220,.5);try{navigator.vibrate&&navigator.vibrate([300,100,300])}catch(e){}}
+async function wake(){try{await navigator.wakeLock?.request('screen')}catch(e){}}
+function ask(msg,yes,fn){
+  dlg.innerHTML=`<div class="dialog"><div class="card"><p>${esc(msg)}</p><div class="grid2"><button data-d="no">Cancelar</button><button class="no" data-d="yes">${esc(yes)}</button></div></div></div>`;
+  dlg.onclick=e=>{const d=e.target.closest('[data-d]')?.dataset.d;if(!d)return;dlg.innerHTML='';if(d==='yes')fn();};
+}
+
+/* ================= telas ================= */
+const shareUrl=()=>location.origin+location.pathname+'?sala='+O.code;
+const connPill=()=>`<span class="pill" style="${conn==='ok'?'':'background:var(--red);color:#fff'}">${conn==='ok'?'online':conn}</span>`;
+const top=(title)=>`<div class="row"><button class="tiny ghost" data-o="menu" aria-label="Menu">☰</button><h2 class="grow">${title}</h2>${connPill()}</div>`;
+const errBox=()=>O.err?`<p class="err">${esc(O.err)}</p>`:'';
+function scoreBox(){
+  if(!G) return '';
+  const tot=totals(G);
+  return `<div class="card"><div class="score">
+<span class="h" style="text-align:left">Time</span><span class="h">R1</span><span class="h">R2</span><span class="h">R3</span><span class="h">Total</span>
+${G.teams.map((tm,t)=>`<span><span class="dot" style="--tc:${TC[t]}"></span>${esc(tm.n)}</span>${[0,1,2].map(r=>`<span style="text-align:right">${r<=G.round||G.phase==='final'?(G.sc[r][t]||0):'·'}</span>`).join('')}<b>${tot[t]}</b>`).join('')}
+</div></div>`;
+}
+function teamsBox(editable){
+  return G.teams.map((tm,t)=>`<div class="card team" style="--tc:${TC[t]}">
+<div class="row"><span class="dot"></span>${editable?`<input class="grow" id="otn${t}" data-ot="${t}" value="${esc(tm.n)}" aria-label="Nome do time" maxlength="20">`:`<h3 class="grow">${esc(tm.n)}</h3>`}<span class="pill">${tp(G,t).length}</span></div>
+${tp(G,t).map(id=>`<div class="row"><button class="star ${tm.l===id?'on':''}" ${editable?`data-o="leader" data-id="${esc(id)}"`:'disabled'} aria-label="Líder" title="Líder">★</button>
+<span class="grow">${esc(pn(id))}${id===O.id?' <span class="small mute">(você)</span>':''}${G.phase==='words'||G.phase==='lobby'?(G.wc[id]?' <span class="small" style="color:var(--ok)">✓ palavras</span>':''):''}</span>
+${editable?`<button class="tiny" data-o="move" data-id="${esc(id)}" aria-label="Trocar de time">trocar</button>${id!==G.host?`<button class="tiny ghost" data-o="kick" data-id="${esc(id)}" aria-label="Remover">✕</button>`:''}`:''}</div>`).join('')||'<p class="small mute">Ninguém ainda.</p>'}
+</div>`).join('');
+}
+const roundHead=()=>`<div class="row"><span class="pill">Rodada ${G.round+1} de 3</span><span class="grow"></span><span class="pill">${G.pool.length} no balde</span></div><h2>${ROUNDS[G.round].n}</h2>`;
+
+const OV={};
+OV.entry=()=>{
+  const code=O.code||QS.get('sala')||'';
+  return `<div class="row"><button class="tiny ghost" data-o="exit" aria-label="Voltar">←</button><h2 class="grow">Sala online</h2></div>
+<p class="mute">Cada pessoa joga no próprio celular. Não precisa de login nem de instalar nada.</p>
+<form id="oform" class="list">
+<label>Seu nome<input id="oname" maxlength="24" autocomplete="nickname" value="${esc(O.name)}" placeholder="Como te chamam"></label>
+<label>Código da sala (para entrar numa que já existe)<input id="ocode" maxlength="4" autocomplete="off" autocapitalize="characters" value="${esc(QS.get('sala')?code:'')}" placeholder="Ex: KXPT" style="text-transform:uppercase;letter-spacing:.2em;font-size:22px"></label>
+${errBox()}
+<button class="main" type="submit" data-k="join">Entrar na sala</button>
+<button type="submit" data-k="create">Criar uma sala nova</button>
+</form>`;
+};
+OV.wait=()=>`${top('Sala '+esc(O.code))}<div class="hero"><p class="mute">${conn==='ok'?'Esperando a sala responder… Confira se o código está certo e se quem criou a sala está com o jogo aberto.':'Conectando…'}</p></div>${errBox()}`;
+OV.lobby=()=>{
+  const host=O.isHost;
+  return `${top('Sala '+esc(O.code))}
+${host?`<div class="card"><p>Chame a galera: código <span class="big" style="color:var(--acc)">${esc(O.code)}</span></p>
+<p class="small mute" style="overflow-wrap:anywhere">${esc(shareUrl())}</p>
+<div class="grid2"><button data-o="copy">Copiar link</button><a href="https://wa.me/?text=${encodeURIComponent('Bora jogar Balde! Entra aqui: '+shareUrl())}" target="_blank" rel="noopener"><button style="width:100%">WhatsApp</button></a></div></div>
+<div class="grid2">
+<label>Palavras por pessoa<input id="oper" type="number" min="1" max="15" value="${G.per}" inputmode="numeric"></label>
+<label>Segundos por vez<input id="osecs" type="number" min="10" max="300" step="5" value="${G.secs}" inputmode="numeric"></label></div>`:
+`<div class="card"><p>Você está no <b style="color:${TC[teamOf(O.id)]||'#fff'}">${esc(G.teams[teamOf(O.id)]?.n||'…')}</b>.</p><p class="small mute">Quem criou a sala monta os times e começa o jogo.</p></div>`}
+${teamsBox(host)}
+${host?`<div class="row"><button class="grow" data-o="shuffleTeams">Sortear times</button>${G.teams.length<4?'<button data-o="addTeam">+ time</button>':''}${G.teams.length>2?'<button class="ghost" data-o="rmTeam">− time</button>':''}</div>
+<p class="small mute">★ = líder do time. É ele quem confere os acertos do outro time.</p>
+${errBox()}<button class="main" data-o="toWords">Todo mundo chegou: pedir palavras</button>`:''}`;
+};
+OV.words=()=>{
+  const mine=me();
+  const done=Object.keys(G.pl).filter(id=>G.wc[id]).length, all=Object.keys(G.pl).length;
+  return `${top('Palavras no balde')}
+${mine?(O.sent&&G.wc[O.id]?`<div class="card pop"><h3>Suas ${G.wc[O.id]} palavras estão no balde</h3><button class="tiny ghost" data-o="editWords">Mudar minhas palavras</button></div>`:
+`<form id="owform" class="list"><p class="mute">Escreva ${G.per} palavra${G.per>1?'s':''} sem ninguém ver. Pode ser coisa, pessoa famosa, filme, o que quiser.</p>
+${Array.from({length:G.per},(_,i)=>`<input id="ow${i}" maxlength="40" autocomplete="off" placeholder="Palavra ${i+1}" value="${esc(O.words[i]||'')}">`).join('')}
+<button class="main" type="submit">${O.sent?'Reenviar':'Mandar para o balde'}</button></form>`):'<p class="mute">Entrando na sala…</p>'}
+<div class="card"><div class="row"><h3 class="grow">Quem já mandou</h3><span class="pill">${done}/${all}</span></div>
+${Object.keys(G.pl).sort((a,b)=>G.pl[a].j-G.pl[b].j).map(id=>`<div class="row"><span class="dot" style="--tc:${TC[G.pl[id].t]}"></span><span class="grow">${esc(pn(id))}</span><span class="small" style="color:${G.wc[id]?'var(--ok)':'var(--mute)'}">${G.wc[id]?'✓ pronto':'escrevendo…'}</span></div>`).join('')}</div>
+${O.isHost?`${errBox()}<button class="main" data-o="startGame">Começar o jogo</button><button class="ghost tiny" data-o="toLobby">Voltar para os times</button>`:''}`;
+};
+OV.ready=()=>{
+  const c=G.cur, mineTurn=c&&c.id===O.id, js=judgesOf(G).map(pn).join(', ');
+  return `${roundHead()}
+<div class="card team pop" style="--tc:${TC[c.t]};text-align:center;padding:22px 16px">
+<p class="mute">Vez de</p><p class="big">${mineTurn?'Você!':esc(pn(c.id))}</p>
+<p><span class="dot"></span>${esc(G.teams[c.t].n)}</p><p class="small mute">Juiz: ${esc(js||'quem criou a sala')}</p></div>
+<div class="card"><h3>Regra desta rodada</h3><p>${ROUNDS[G.round].d}</p></div>
+${mineTurn?`<button class="main" data-o="go" style="min-height:76px">Começar minha vez (${G.secs}s)</button>`:`<p class="mute" style="text-align:center">Esperando ${esc(pn(c.id))} começar…</p>`}
+${scoreBox()}`;
+};
+OV.play=()=>{
+  const c=G.cur, mine=turn&&turn.k===G.k&&c&&c.id===O.id;
+  if(mine&&!turn.done) return `<div class="row"><span class="pill">${ROUNDS[G.round].n}</span><span class="grow"></span><span class="pill">${turn.g.length} acertos</span></div>
+<div class="timer" id="otm">${G.secs}</div><div class="bar"><i id="otb" style="width:100%"></i></div>
+<div class="card play" style="--tc:${TC[c.t]}"><div class="word pop">${esc(turn.word)}</div><p class="small mute" style="text-align:center">${ROUNDS[G.round].d}</p></div>
+<div class="grid2"><button class="no" data-o="skip" style="min-height:76px;font-size:22px" ${turn.pool.length?'':'disabled'}>Pular</button><button class="ok" data-o="hit" style="min-height:76px;font-size:22px">Acertou</button></div>
+<button class="ghost tiny" data-o="stop">Encerrar a vez agora</button>`;
+  if(mine&&turn.done) return `${roundHead()}<div class="hero"><h2>Tempo!</h2><p class="mute">Enviando seus ${turn.g.length} acertos para o juiz…</p></div>`;
+  const myTeam=teamOf(O.id)===c.t;
+  return `${roundHead()}
+<div class="card team" style="--tc:${TC[c.t]};text-align:center">
+<p class="mute">${esc(pn(c.id))} está jogando</p>
+<div class="timer" id="otm">${G.secs}</div><div class="bar"><i id="otb" style="width:100%"></i></div>
+<p style="font-size:22px"><b id="olive">${G.live}</b> acertos</p></div>
+<div class="card"><p style="font-size:20px">${myTeam?'Seu time! Chuta as palavras!':'Fica de olho se a regra está sendo seguida.'}</p><p class="small mute">${ROUNDS[G.round].d}</p></div>
+${scoreBox()}`;
+};
+OV.review=()=>{
+  const c=G.cur, judge=isJudge(G), canJudge=judge||O.isHost;
+  if(canJudge){
+    if(!judgeKeep||judgeKeep.length!==G.gs.length) judgeKeep=G.gs.map(()=>true);
+    return `${roundHead()}<h2>${judge?'Você é o juiz':'Conferir (anfitrião)'}</h2>
+<p class="mute">${esc(pn(c.id))} fez ${G.gs.length}. Desmarque o que não valeu. As desmarcadas voltam para o balde.</p>
+<div class="list">${G.gs.length?G.gs.map((w,i)=>`<label class="chk ${judgeKeep[i]?'':'off'}"><input type="checkbox" data-oi="${i}" ${judgeKeep[i]?'checked':''}><span>${esc(w)}</span></label>`).join(''):'<p class="mute">Nenhum acerto nessa vez.</p>'}</div>
+<button class="main" data-o="judge">Confirmar</button>`;
+  }
+  return `${roundHead()}<div class="hero"><h2>${esc(pn(c.id))} fez ${G.gs.length}</h2><p class="mute">O juiz (${esc(judgesOf(G).map(pn).join(', ')||'anfitrião')}) está conferindo…</p></div>
+<div class="list">${G.gs.map(w=>`<div class="chk"><span>${esc(w)}</span></div>`).join('')}</div>${scoreBox()}`;
+};
+OV.roundEnd=()=>`<div class="hero"><span class="pill">Fim da rodada ${G.round+1}</span><h1>Balde vazio!</h1></div>${scoreBox()}
+${G.round<2?`<div class="card"><h3>Próxima: ${ROUNDS[G.round+1].n}</h3><p>${ROUNDS[G.round+1].d}</p></div>`:''}
+${O.isHost?(G.round<2?`<button class="main" data-o="nextRound">Começar rodada ${G.round+2}</button>`:`<button class="main" data-o="final">Ver resultado</button>`):'<p class="mute" style="text-align:center">Esperando quem criou a sala seguir…</p>'}`;
+OV.final=()=>{
+  const tot=totals(G),max=Math.max(...tot),win=tot.map((v,i)=>v===max?i:-1).filter(i=>i>=0);
+  return `<div class="hero"><span class="pill">Fim de jogo</span><h1>${win.length>1?'Empate!':esc(G.teams[win[0]].n)+' venceu!'}</h1>
+<p class="mute">${win.length>1?win.map(i=>esc(G.teams[i].n)).join(' e ')+' com '+max+' pontos':max+' palavras acertadas no total'}</p></div>${scoreBox()}
+${O.isHost?'<button class="main" data-o="again">Jogar de novo (mesmas palavras)</button><button data-o="toLobby">Voltar para os times</button>':''}`;
+};
+
+function draw(){
+  if(!window.BALDE_ONLINE) return;
+  pending=false;
+  let html;
+  if(O.screen==='entry') html=OV.entry();
+  else if(!G) html=OV.wait();
+  else {const ph=(G.phase==='ready'&&turn&&turn.k===G.k&&G.cur&&G.cur.id===O.id)?'play':G.phase;html=(OV[ph]||OV.wait)();}
+  app.innerHTML=html;
+  updateLive();
+  saveO();
+}
+
+/* ================= entrar / sair ================= */
+function enterRoom(code,create){
+  O.code=code;O.isHost=create;O.screen='room';O.err='';
+  if(!O.id) O.id=rid();
+  G=null;turn=null;
+  if(create){
+    H=ls.get('balde-host-'+code);
+    if(!H||!H.G||H.G.host!==O.id) hostNew();
+    else addPlayer(O.id,O.name);
+    G=H.G;hostSave();
+  } else {
+    const t=ls.get('balde-turn-'+code);if(t)turn=t;
+  }
+  saveO();
+  connect();
+  draw();
+}
+function openOnline(){
+  window.BALDE_ONLINE=true;
+  const sala=(QS.get('sala')||'').toUpperCase();
+  if(O.screen==='room'&&O.code&&(!sala||sala===O.code)) enterRoom(O.code,O.isHost);
+  else {O.screen='entry';draw();}
+}
+function exitOnline(){
+  disconnect();G=null;H=null;turn=null;O.screen='entry';O.sent=false;O.words=[];saveO();
+  window.BALDE_ONLINE=false;window.baldeHome&&window.baldeHome();
+}
+
+/* ================= eventos ================= */
+document.addEventListener('click',e=>{
+  const b=e.target.closest('[data-o]');if(!b)return;
+  const a=b.dataset.o,id=b.dataset.id;
+  if(a==='open'){openOnline();return;}
+  if(!window.BALDE_ONLINE) return;
+  if(O.isHost&&HA[a]){HA[a](id);return;}
+  switch(a){
+    case 'exit': exitOnline();break;
+    case 'menu':
+      dlg.innerHTML=`<div class="dialog"><div class="card"><h3>Sala ${esc(O.code)}</h3>${G?scoreBox():''}
+${O.isHost&&G&&['ready','play'].includes(G.phase)?`<button data-m="skip">Pular a vez de ${esc(pn(G.cur.id))}</button>`:''}
+${O.isHost?'<button data-m="copy">Copiar link da sala</button>':''}
+<button class="no" data-m="leave">Sair da sala</button><button class="ghost" data-m="close">Fechar</button></div></div>`;
+      dlg.onclick=ev=>{const m=ev.target.closest('[data-m]')?.dataset.m;if(!m)return;dlg.innerHTML='';
+        if(m==='skip')HA.skipTurn();
+        if(m==='copy')copyLink();
+        if(m==='leave')ask(O.isHost?'Se você sair, a sala para para todo mundo. Sair mesmo?':'Sair da sala?','Sair',exitOnline);};
+      break;
+    case 'copy': copyLink();break;
+    case 'editWords': O.sent=false;draw();break;
+    case 'go': startMyTurn();break;
+    case 'hit': hit();break;
+    case 'skip': skip();break;
+    case 'stop': ask('Encerrar a vez agora?','Encerrar',finishTurn);break;
+    case 'judge': send({t:'judge',k:G.k,keep:judgeKeep||[]});break;
+  }
+});
+async function copyLink(){
+  try{await navigator.clipboard.writeText(shareUrl());O.err='';toast('Link copiado!');}
+  catch(e){toast('Copie o link: '+shareUrl());}
+}
+function toast(t){dlg.innerHTML=`<div class="dialog"><div class="card"><p style="overflow-wrap:anywhere">${esc(t)}</p><button data-d="no">Ok</button></div></div>`;dlg.onclick=e=>{if(e.target.closest('[data-d]'))dlg.innerHTML='';};}
+
+let perT=null;
+document.addEventListener('input',e=>{
+  if(!window.BALDE_ONLINE) return;
+  const el=e.target;
+  if(el.id==='oname') O.name=el.value;
+  if(/^ow\d+$/.test(el.id)) O.words[+el.id.slice(2)]=el.value;
+  if(el.dataset.oi!=null&&judgeKeep){judgeKeep[+el.dataset.oi]=el.checked;el.closest('.chk').classList.toggle('off',!el.checked);}
+  if(O.isHost&&H){
+    if(el.dataset.ot!=null){H.G.teams[+el.dataset.ot].n=clean(el.value,20)||'Time';clearTimeout(perT);perT=setTimeout(commit,500);}
+    if(el.id==='oper'||el.id==='osecs'){
+      const v=parseInt(el.value);
+      if(el.id==='oper'&&v>=1&&v<=15) H.G.per=v;
+      if(el.id==='osecs'&&v>=10&&v<=300) H.G.secs=v;
+      clearTimeout(perT);perT=setTimeout(commit,500);
+    }
+  }
+  saveO();
+});
+document.addEventListener('focusout',()=>{if(window.BALDE_ONLINE&&pending)setTimeout(()=>{const a=document.activeElement;if(!a||a.tagName!=='INPUT')draw();},60);});
+document.addEventListener('submit',e=>{
+  if(!window.BALDE_ONLINE) return;
+  e.preventDefault();e.stopImmediatePropagation();
+  const f=e.target;
+  if(f.id==='oform'){
+    const kind=e.submitter?.dataset.k||'join';
+    O.name=clean(document.getElementById('oname').value,24);
+    if(!O.name){O.err='Coloque seu nome.';draw();return;}
+    if(kind==='create'){enterRoom(mkCode(),true);return;}
+    const c=(document.getElementById('ocode').value||'').toUpperCase().replace(/[^A-Z]/g,'');
+    if(c.length!==4){O.err='Digite o código de 4 letras da sala (ou crie uma nova).';draw();return;}
+    enterRoom(c,false);
+  }
+  if(f.id==='owform'){
+    O.words=Array.from({length:G.per},(_,i)=>clean(document.getElementById('ow'+i).value,40));
+    if(!O.words.some(Boolean)){O.err='Escreva pelo menos uma palavra.';draw();return;}
+    O.sent=true;O.err='';lastW=Date.now();
+    send({t:'words',w:O.words.filter(Boolean)});
+    draw();
+  }
+},true);
+
+/* ================= início ================= */
+if(QS.get('sala')||(O.screen==='room'&&O.code)){
+  window.BALDE_ONLINE=true;
+  setTimeout(openOnline,0);
+}
+}
+</script>
+
 </body>
 </html>
