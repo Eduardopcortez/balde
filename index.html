@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Balde</title>
+<meta name="claude:search" content="Balde é um jogo de festa para celular em que cada pessoa coloca palavras num balde e os times tentam adivinhá-las em três rodadas: descrever, uma palavra só e mímica. O app mostra a palavra para quem está jogando, conta o tempo, deixa o líder do outro time validar os acertos e soma os pontos de cada time. Parecido com Fishbowl, Salad Bowl ou Celebrity.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;700;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#1d1a4a;--bg2:#2a2566;--card:#332d78;--ink:#fff;--mute:#c9c4f2;--acc:#ffcc33;--red:#ff5a5f;--ok:#3ddc84}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 "Baloo 2",system-ui,sans-serif;overflow-x:clip;-webkit-tap-highlight-color:transparent}
+#app{max-width:560px;margin:0 auto;padding:16px 16px 40px;min-height:100%;display:flex;flex-direction:column;gap:14px}
+h1{font-size:46px;line-height:1.05;margin:4px 0 0;font-weight:800}
+h2{font-size:30px;line-height:1.1;margin:0;font-weight:800}
+h3{font-size:20px;margin:0}
+p{margin:0}
+.mute{color:var(--mute)}
+.small{font-size:14px}
+.card{background:var(--card);border-radius:20px;padding:16px;display:flex;flex-direction:column;gap:10px}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.grow{flex:1}
+button{font:inherit;font-weight:700;border:0;border-radius:16px;min-height:48px;padding:10px 18px;cursor:pointer;background:var(--bg2);color:var(--ink)}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+button.main{background:var(--acc);color:#1d1a4a;font-size:20px;min-height:58px}
+button.ok{background:var(--ok);color:#06331b}
+button.no{background:var(--red);color:#fff}
+button.ghost{background:transparent;border:2px solid var(--bg2)}
+button.tiny{min-height:44px;min-width:44px;padding:6px 12px;border-radius:12px}
+button:disabled{opacity:.4;cursor:not-allowed}
+input,select{font:inherit;font-size:17px;width:100%;min-height:48px;padding:8px 12px;border-radius:12px;border:2px solid var(--bg2);background:#15123a;color:var(--ink)}
+label{font-size:15px;color:var(--mute);display:flex;flex-direction:column;gap:4px}
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
+.team{border-left:8px solid var(--tc);}
+.dot{display:inline-block;width:14px;height:14px;border-radius:50%;background:var(--tc);vertical-align:middle;margin-right:6px}
+.star{background:transparent;color:var(--mute);font-size:22px;padding:0;min-width:44px}
+.star.on{color:var(--acc)}
+.hero{display:flex;flex-direction:column;align-items:center;text-align:center;gap:6px;padding-top:10px}
+.bucket{width:min(58vw,240px);height:auto}
+.pill{display:inline-block;background:var(--bg2);border-radius:99px;padding:2px 12px;font-size:14px;color:var(--mute)}
+.word{flex:1;display:flex;align-items:center;justify-content:center;font-size:clamp(36px,11vw,64px);line-height:1.05;font-weight:800;text-align:center;overflow-wrap:anywhere;padding:28px 8px}
+.play{flex:1;justify-content:space-between}
+.timer{font-size:56px;font-weight:800;text-align:center;line-height:1}
+.timer.low{color:var(--red)}
+.bar{height:10px;border-radius:9px;background:var(--bg2);overflow:hidden}
+.bar i{display:block;height:100%;background:var(--acc)}
+.score{display:grid;grid-template-columns:minmax(0,1fr) repeat(4,auto);gap:4px 14px;align-items:center}
+.score b{font-size:22px;text-align:right}
+.score .h{font-size:13px;color:var(--mute);text-align:right}
+.big{font-size:40px;font-weight:800;line-height:1}
+.chk{display:flex;align-items:center;gap:12px;background:var(--bg2);border-radius:14px;padding:8px 12px;min-height:52px;font-size:19px}
+.chk input{width:26px;height:26px;min-height:0;accent-color:var(--ok);flex:none}
+.chk.off span{text-decoration:line-through;opacity:.55}
+.list{display:flex;flex-direction:column;gap:8px}
+.plist button{width:100%;display:flex;justify-content:space-between;align-items:center;text-align:left}
+.err{color:var(--red);font-weight:700}
+.dialog{position:fixed;inset:0;background:#0009;display:flex;align-items:center;justify-content:center;padding:16px;z-index:9}
+.dialog .card{max-width:420px;width:100%}
+.rules li{margin-bottom:4px}
+@media(prefers-reduced-motion:no-preference){.pop{animation:pop .25s ease-out}@keyframes pop{from{transform:scale(.92);opacity:.3}}}
+</style>
+</head>
+<body>
+<div id="app"><div class="hero"><h1>Balde</h1><p class="mute">Carregando…</p></div></div>
+<div id="dlg"></div>
+<script>
+{
+const app=document.getElementById('app');
+const dlg=document.getElementById('dlg');
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const KEY='balde-v1';
+const TC=['#ffcc33','#4fd1ff','#ff6fa8','#8ef36b'];
+const ROUNDS=[
+  {n:'Descrever',d:'Explique a palavra sem dizer a palavra (nem pedaços dela). O time chuta à vontade.'},
+  {n:'Uma palavra',d:'Você só pode dizer UMA palavra como dica para cada palavra.'},
+  {n:'Mímica',d:'Proibido falar ou fazer som. Só gestos e mímica.'}
+];
+const BUCKET='<svg class="bucket" viewBox="0 0 200 170" aria-hidden="true"><ellipse cx="100" cy="160" rx="70" ry="8" fill="#0003"/><path d="M40 60 L58 152 Q100 166 142 152 L160 60 Z" fill="#ff5a5f"/><path d="M40 60 L58 152 Q100 166 142 152 L160 60 Z" fill="none" stroke="#c23b40" stroke-width="4"/><path d="M48 98 Q100 112 152 98" stroke="#ffffff55" stroke-width="5" fill="none"/><ellipse cx="100" cy="60" rx="60" ry="14" fill="#c23b40"/><ellipse cx="100" cy="58" rx="54" ry="10" fill="#7a1e2a"/><path d="M42 58 Q100 -20 158 58" stroke="#ffcc33" stroke-width="6" fill="none" stroke-linecap="round"/><g font-family="Baloo 2,sans-serif" font-weight="800" font-size="15"><rect x="62" y="30" width="38" height="24" rx="5" fill="#fff" transform="rotate(-14 81 42)"/><text x="66" y="48" fill="#1d1a4a" transform="rotate(-14 81 42)">gato</text><rect x="96" y="26" width="46" height="24" rx="5" fill="#ffcc33" transform="rotate(10 119 38)"/><text x="100" y="44" fill="#1d1a4a" transform="rotate(10 119 38)">pizza</text><rect x="84" y="46" width="44" height="20" rx="5" fill="#4fd1ff"/><text x="88" y="61" fill="#1d1a4a">avião</text></g></svg>';
+
+const mkCode=()=>Array.from({length:4},()=>'ABCDEFGHJKLMNPQRSTUVWXYZ'[Math.random()*24|0]).join('');
+const fresh=()=>({
+  phase:'home',
+  teams:[{name:'Time A',players:['',''],leader:0},{name:'Time B',players:['',''],leader:0}],
+  per:5,secs:60,code:mkCode(),
+  words:{},remote:{},
+  pool:[],round:0,turnTeam:0,next:[0,0],scores:[[0,0],[0,0],[0,0]],
+  cur:null,word:null,guessed:[],skips:0,endAt:0,
+  entering:null,
+  join:{code:'',name:'',words:['','','','',''],sent:false},
+  err:''
+});
+let S=fresh();
+let ROOM=null, NR=null, host=null, tick=null;
+
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}};
+const players=t=>S.teams[t].players;
+const pname=(t,p)=>players(t)[p]||('Jogador '+(p+1));
+const leaderName=t=>pname(t,S.teams[t].leader);
+const shuffle=a=>{for(let i=a.length-1;i>0;i--){const j=Math.random()*(i+1)|0;[a[i],a[j]]=[a[j],a[i]]}return a};
+const allWords=()=>{
+  const seen=new Set(),out=[];
+  const add=w=>{w=String(w||'').trim().slice(0,40);const k=w.toLowerCase();if(w&&!seen.has(k)){seen.add(k);out.push(w)}};
+  Object.values(S.words).forEach(l=>l.forEach(add));
+  Object.values(S.remote).forEach(r=>r.w.forEach(add));
+  return out;
+};
+const totals=()=>S.teams.map((_,t)=>S.scores.reduce((a,r)=>a+(r[t]||0),0));
+const otherTeams=t=>S.teams.map((x,i)=>i).filter(i=>i!==t);
+const judges=t=>otherTeams(t).map(i=>leaderName(i)+' ('+S.teams[i].name+')').join(', ');
+
+function go(ph){S.phase=ph;S.err='';render();}
+
+/* ---------- screens ---------- */
+const V={};
+
+V.home=()=>`
+<div class="hero">${BUCKET}<h1>Balde</h1>
+<p class="mute">Cada um põe palavras no balde. Três rodadas: descrever, uma palavra, mímica. Ganha o time que acertar mais.</p></div>
+<button class="main" data-a="newgame">Criar jogo neste celular</button>
+${ROOM?`<button data-a="tojoin">Entrar numa sala (mandar minhas palavras)</button>`:''}
+${hasGame()?`<button class="ghost" data-a="resume">Continuar jogo salvo</button>`:''}
+<details class="card"><summary><b>Como funciona</b></summary>
+<ol class="rules small">
+<li>Montem os times e escolham um líder em cada (a estrela).</li>
+<li>Cada pessoa escreve suas palavras escondido, passando o celular, ou pelo próprio celular se abriu o mesmo link.</li>
+<li>Na vez de alguém, só essa pessoa olha a tela. Ela faz o time dela adivinhar a palavra e aperta <b>Acertou</b> ou <b>Pular</b>.</li>
+<li>Quando o tempo acaba, o líder do outro time confere a lista e desmarca o que não valeu.</li>
+<li>A rodada acaba quando o balde esvazia. Todas as palavras voltam para a próxima rodada.</li>
+</ol></details>`;
+
+V.setup=()=>`
+<div class="row"><button class="tiny ghost" data-a="home" aria-label="Voltar">←</button><h2 class="grow">Montar o jogo</h2></div>
+${NR?`<div class="card"><p>Código da sala: <span class="big" style="color:var(--acc)">${esc(S.code)}</span></p><p class="small mute">Quem abrir este mesmo link no celular toca em "Entrar numa sala", digita o código e manda as próprias palavras.</p></div>`:''}
+<div class="grid2">
+<label>Palavras por pessoa<input id="per" type="number" min="1" max="15" value="${S.per}" inputmode="numeric"></label>
+<label>Segundos por vez<input id="secs" type="number" min="10" max="300" step="5" value="${S.secs}" inputmode="numeric"></label>
+</div>
+${S.teams.map((tm,t)=>`
+<div class="card team" style="--tc:${TC[t]}">
+<div class="row"><span class="dot"></span><input class="grow" id="tn${t}" data-t="${t}" data-f="tname" value="${esc(tm.name)}" aria-label="Nome do time" style="max-width:70%">
+${S.teams.length>2?`<button class="tiny ghost" data-a="rmteam" data-t="${t}" aria-label="Remover time">✕</button>`:''}</div>
+${tm.players.map((p,i)=>`
+<div class="row"><button class="star ${tm.leader===i?'on':''}" data-a="leader" data-t="${t}" data-p="${i}" aria-label="Tornar líder" title="Líder">★</button>
+<input class="grow" id="p${t}_${i}" data-t="${t}" data-p="${i}" data-f="pname" value="${esc(p)}" placeholder="Nome do jogador ${i+1}">
+${tm.players.length>2?`<button class="tiny ghost" data-a="rmp" data-t="${t}" data-p="${i}" aria-label="Remover jogador">✕</button>`:''}</div>`).join('')}
+<button class="tiny" data-a="addp" data-t="${t}">+ jogador</button>
+<p class="small mute">★ = líder. Ele confere os acertos do outro time.</p>
+</div>`).join('')}
+${S.teams.length<4?`<button class="ghost" data-a="addteam">+ adicionar time</button>`:''}
+${S.err?`<p class="err">${esc(S.err)}</p>`:''}
+<button class="main" data-a="towords">Próximo: palavras</button>`;
+
+V.words=()=>{
+  const need=S.per;
+  const rem=Object.values(S.remote);
+  const total=allWords().length;
+  return `
+<div class="row"><button class="tiny ghost" data-a="setup" aria-label="Voltar">←</button><h2 class="grow">Palavras no balde</h2><span class="pill">${total} palavras</span></div>
+<p class="mute">Passe o celular. Cada pessoa toca no próprio nome e escreve ${need} palavra${need>1?'s':''} sem ninguém ver.</p>
+<div class="list plist">
+${S.teams.map((tm,t)=>tm.players.map((p,i)=>{const n=(S.words[t+'-'+i]||[]).length;return `<button data-a="enter" data-t="${t}" data-p="${i}" style="border-left:8px solid ${TC[t]}"><span>${esc(pname(t,i))} <span class="small mute">${esc(tm.name)}</span></span><span class="pill" style="${n>=need?'background:var(--ok);color:#06331b':''}">${n>=need?'pronto':n+'/'+need}</span></button>`}).join('')).join('')}
+</div>
+${NR?`<div class="card"><h3>Recebidas de outros celulares</h3>
+${rem.length?rem.map(r=>`<div class="row"><span class="grow">${esc(r.nm||'Sem nome')}</span><span class="pill">${r.w.length} palavras</span></div>`).join(''):`<p class="small mute">Ninguém mandou ainda. Código da sala: <b style="color:var(--acc)">${esc(S.code)}</b></p>`}
+</div>`:''}
+${S.err?`<p class="err">${esc(S.err)}</p>`:''}
+<button class="main" data-a="start" ${total<1?'disabled':''}>Começar o jogo</button>`;
+};
+
+V.enter=()=>{
+  const {t,p}=S.entering, have=S.words[t+'-'+p]||[];
+  return `
+<h2>${esc(pname(t,p))}, suas palavras</h2>
+<p class="mute">Ninguém mais olha. Pode ser palavra, pessoa famosa, filme, objeto, o que quiser.</p>
+<form id="wform" class="list">
+${Array.from({length:S.per},(_,i)=>`<input id="w${i}" maxlength="40" autocomplete="off" autocapitalize="sentences" placeholder="Palavra ${i+1}" value="${esc(have[i]||'')}">`).join('')}
+<button class="main" type="submit">Guardar e esconder</button>
+<button type="button" class="ghost" data-a="words">Cancelar</button>
+</form>`;
+};
+
+const roundHead=()=>`<div class="row"><span class="pill">Rodada ${S.round+1} de 3</span><h2 class="grow">${ROUNDS[S.round].n}</h2><span class="pill">${S.pool.length} no balde</span></div>`;
+
+V.ready=()=>{
+  const {t,p}=S.cur;
+  return `${roundHead()}
+<div class="card team pop" style="--tc:${TC[t]};text-align:center;padding:24px 16px">
+<p class="mute">Vez de</p><p class="big">${esc(pname(t,p))}</p>
+<p><span class="dot"></span>${esc(S.teams[t].name)}</p>
+<p class="small mute">Juiz: ${esc(judges(t))}</p>
+</div>
+<div class="card"><h3>Regra desta rodada</h3><p>${ROUNDS[S.round].d}</p></div>
+<p class="small mute">Passe o celular para ${esc(pname(t,p))}. Só essa pessoa olha a tela.</p>
+<button class="main" data-a="go">Estou pronto, começar ${S.secs}s</button>
+${scoreBox()}
+<button class="ghost tiny" data-a="menu">Menu</button>`;
+};
+
+V.play=()=>{
+  const left=Math.max(0,S.endAt-Date.now()), pct=left/(S.secs*1000)*100;
+  return `<div class="row"><span class="pill">${ROUNDS[S.round].n}</span><span class="grow"></span><span class="pill">${S.guessed.length} acertos</span></div>
+<div class="timer ${left<10000?'low':''}" id="tm">${Math.ceil(left/1000)}</div>
+<div class="bar"><i id="tb" style="width:${pct}%"></i></div>
+<div class="card play" style="--tc:${TC[S.cur.t]}">
+<div class="word pop" id="wd">${esc(S.word)}</div>
+<p class="small mute" style="text-align:center">${ROUNDS[S.round].d}</p>
+</div>
+<div class="grid2">
+<button class="no" data-a="skip" style="min-height:76px;font-size:22px" ${S.pool.length?'':'disabled'}>Pular</button>
+<button class="ok" data-a="hit" style="min-height:76px;font-size:22px">Acertou</button>
+</div>
+<button class="ghost tiny" data-a="stop">Encerrar a vez agora</button>`;
+};
+
+V.review=()=>{
+  const {t,p}=S.cur;
+  return `${roundHead()}
+<h2>Tempo! Confere aí</h2>
+<p class="mute">Juiz: <b>${esc(judges(t))}</b>. Desmarque o que não valeu (falou a palavra, passou da regra…). As desmarcadas voltam para o balde.</p>
+<div class="list">
+${S.guessed.length?S.guessed.map((w,i)=>`<label class="chk" id="c${i}"><input type="checkbox" checked data-i="${i}"><span>${esc(w)}</span></label>`).join(''):'<p class="mute">Nenhum acerto nessa vez.</p>'}
+</div>
+<button class="main" data-a="confirm">Confirmar ${S.guessed.length?'':'e seguir'}</button>`;
+};
+
+V.roundEnd=()=>`
+<div class="hero"><span class="pill">Fim da rodada ${S.round+1}</span><h1>Balde vazio!</h1></div>
+${scoreBox(true)}
+${S.round<2?`<div class="card"><h3>Próxima: ${ROUNDS[S.round+1].n}</h3><p>${ROUNDS[S.round+1].d}</p><p class="small mute">Todas as ${allWords().length} palavras voltam para o balde.</p></div>
+<button class="main" data-a="nextround">Começar rodada ${S.round+2}</button>`:`<button class="main" data-a="final">Ver resultado</button>`}`;
+
+V.final=()=>{
+  const tot=totals(), max=Math.max(...tot), win=tot.map((v,i)=>v===max?i:-1).filter(i=>i>=0);
+  return `<div class="hero">${BUCKET}<span class="pill">Fim de jogo</span>
+<h1>${win.length>1?'Empate!':esc(S.teams[win[0]].name)+' venceu!'}</h1>
+<p class="mute">${win.length>1?win.map(i=>esc(S.teams[i].name)).join(' e ')+' com '+max+' pontos':max+' palavras acertadas no total'}</p></div>
+${scoreBox(true)}
+<button class="main" data-a="again">Jogar de novo com as mesmas pessoas</button>
+<button class="ghost" data-a="reset">Novo jogo do zero</button>`;
+};
+
+V.join=()=>{
+  const j=S.join;
+  if(!NR) return `
+<div class="row"><button class="tiny ghost" data-a="home" aria-label="Voltar">←</button><h2 class="grow">Entrar numa sala</h2></div>
+<p class="mute">Peça o código de 4 letras para quem criou o jogo.</p>
+<form id="jform" class="list"><input id="jcode" maxlength="4" autocapitalize="characters" autocomplete="off" placeholder="Código, ex: KXPT" value="${esc(j.code)}" style="text-transform:uppercase;font-size:28px;text-align:center;letter-spacing:.2em">
+${S.err?`<p class="err">${esc(S.err)}</p>`:''}
+<button class="main" type="submit">Entrar</button></form>`;
+  const hp=hostPresence();
+  return `
+<div class="row"><button class="tiny ghost" data-a="leave" aria-label="Sair">←</button><h2 class="grow">Sala ${esc(j.code)}</h2><span class="pill">${hp?'conectado':'esperando anfitrião'}</span></div>
+${j.sent?`<div class="card pop"><h3>Palavras enviadas!</h3><p class="mute">${j.words.filter(w=>w.trim()).length} palavras foram para o balde. Agora é só jogar no celular do anfitrião.</p><button class="ghost tiny" data-a="editw">Mudar minhas palavras</button></div>`:`
+<form id="pform" class="list">
+<label>Seu nome<input id="jname" maxlength="30" value="${esc(j.name)}" placeholder="Seu nome"></label>
+<p class="small mute">Suas palavras (${hp&&hp.per?esc(hp.per)+' por pessoa':'quantas combinaram'}):</p>
+${j.words.map((w,i)=>`<input id="jw${i}" maxlength="40" autocomplete="off" placeholder="Palavra ${i+1}" value="${esc(w)}">`).join('')}
+<button type="button" class="tiny" data-a="addw">+ palavra</button>
+${S.err?`<p class="err">${esc(S.err)}</p>`:''}
+<button class="main" type="submit">Mandar para o balde</button></form>`}
+${hp?remoteScore(hp):''}`;
+};
+
+function scoreBox(full){
+  const tot=totals();
+  const rounds=full?[0,1,2]:[0,1,2].filter(r=>r<=S.round);
+  return `<div class="card"><div class="score">
+<span class="h" style="text-align:left">Time</span>${rounds.map(r=>`<span class="h">R${r+1}</span>`).join('')}<span class="h">Total</span>${'<span></span>'.repeat(3-rounds.length)}
+${S.teams.map((tm,t)=>`<span><span class="dot" style="--tc:${TC[t]}"></span>${esc(tm.name)}</span>${rounds.map(r=>`<span style="text-align:right">${S.scores[r][t]||0}</span>`).join('')}<b>${tot[t]}</b>${'<span></span>'.repeat(3-rounds.length)}`).join('')}
+</div></div>`;
+}
+function remoteScore(hp){
+  const sc=Array.isArray(hp.sc)?hp.sc.slice(0,4):[];
+  return `<div class="card"><h3>Placar ao vivo</h3>
+<p class="small mute">${hp.rd?'Rodada '+esc(hp.rd)+' de 3 · ':''}${esc(hp.st||'')}</p>
+${sc.map((x,i)=>`<div class="row"><span class="dot" style="--tc:${TC[i]}"></span><span class="grow">${esc(x&&x.n)}</span><b class="big" style="font-size:28px">${esc(+(x&&x.s)||0)}</b></div>`).join('')}</div>`;
+}
+
+const hasGame=()=>{try{const g=JSON.parse(localStorage.getItem(KEY)||'null');return g&&['ready','play','review','roundEnd','words','setup'].includes(g.phase)}catch(e){return false}};
+
+/* ---------- render ---------- */
+function render(){
+  const f=V[S.phase]||V.home;
+  app.innerHTML=f();
+  save();
+  announce();
+  if(S.phase==='play') startTick(); else stopTick();
+}
+
+/* ---------- game logic ---------- */
+function readSetup(){
+  S.per=Math.min(15,Math.max(1,parseInt(document.getElementById('per')?.value)||5));
+  S.secs=Math.min(300,Math.max(10,parseInt(document.getElementById('secs')?.value)||60));
+}
+function cleanTeams(){
+  for(const tm of S.teams){tm.players=tm.players.map(p=>p.trim());}
+  for(const [t,tm] of S.teams.entries()){
+    if(tm.players.filter(Boolean).length<2) return `${tm.name||'Time '+(t+1)} precisa de pelo menos 2 jogadores com nome.`;
+    if(!tm.name.trim()) tm.name='Time '+'ABCD'[t];
+  }
+  // drop empty names, keep word mapping by remapping
+  const nw={};
+  S.teams.forEach((tm,t)=>{
+    const keep=[];tm.players.forEach((p,i)=>{if(p){if(S.words[t+'-'+i])nw[t+'-'+keep.length]=S.words[t+'-'+i];if(tm.leader===i)tm.leader=keep.length;keep.push(p)}});
+    if(tm.leader>=keep.length)tm.leader=0;tm.players=keep;
+  });
+  S.words=nw;
+  return '';
+}
+function startGame(){
+  S.round=0;S.scores=[0,1,2].map(()=>S.teams.map(()=>0));
+  S.next=S.teams.map(()=>0);S.turnTeam=0;
+  S.pool=shuffle(allWords());
+  S.cur={t:0,p:0};
+  go('ready');
+}
+function draw(){
+  S.word=S.pool.length?S.pool.pop():null;
+}
+function beginTurn(){
+  S.guessed=[];draw();
+  S.endAt=Date.now()+S.secs*1000;
+  wake();beep(660,.08);
+  go('play');
+}
+function endTurn(){
+  if(S.word!=null){S.pool.unshift(S.word);S.word=null;}
+  stopTick();buzz();
+  go('review');
+}
+function startTick(){
+  stopTick();
+  tick=setInterval(()=>{
+    const left=S.endAt-Date.now();
+    if(left<=0){endTurn();return;}
+    const tm=document.getElementById('tm'),tb=document.getElementById('tb');
+    if(tm){const s=Math.ceil(left/1000);if(tm.textContent!=String(s)){tm.textContent=s;tm.classList.toggle('low',left<10000);if(s<=5)beep(880,.05);}}
+    if(tb)tb.style.width=(left/(S.secs*1000)*100)+'%';
+  },200);
+}
+function stopTick(){if(tick){clearInterval(tick);tick=null;}}
+function advanceTurn(){
+  const t=S.cur.t;
+  S.next[t]=(S.next[t]+1)%players(t).length;
+  S.turnTeam=(t+1)%S.teams.length;
+  S.cur={t:S.turnTeam,p:S.next[S.turnTeam]};
+}
+function confirmReview(){
+  const boxes=[...app.querySelectorAll('.chk input')];
+  let pts=0;
+  boxes.forEach(b=>{const w=S.guessed[+b.dataset.i];if(b.checked)pts++;else S.pool.push(w);});
+  S.scores[S.round][S.cur.t]+=pts;
+  shuffle(S.pool);
+  S.guessed=[];
+  advanceTurn();
+  go(S.pool.length?'ready':'roundEnd');
+}
+
+/* ---------- feedback ---------- */
+let AC=null,lock=null;
+function beep(f,d){try{AC=AC||new (window.AudioContext||window.webkitAudioContext)();const o=AC.createOscillator(),g=AC.createGain();o.frequency.value=f;g.gain.value=.15;o.connect(g).connect(AC.destination);o.start();o.stop(AC.currentTime+d);}catch(e){}}
+function buzz(){beep(220,.5);try{navigator.vibrate&&navigator.vibrate([300,100,300])}catch(e){}}
+async function wake(){try{lock=await navigator.wakeLock?.request('screen')}catch(e){}}
+
+/* ---------- dialog ---------- */
+function ask(msg,yes,fn){
+  dlg.innerHTML=`<div class="dialog"><div class="card"><p>${esc(msg)}</p><div class="grid2"><button data-d="no">Cancelar</button><button class="no" data-d="yes">${esc(yes)}</button></div></div></div>`;
+  dlg.onclick=e=>{const d=e.target.closest('[data-d]')?.dataset.d;if(!d)return;dlg.innerHTML='';if(d==='yes')fn();};
+}
+
+/* ---------- multi-phone (room) ---------- */
+async function hostRoom(){
+  if(!ROOM||NR) return;
+  try{
+    NR=await ROOM.join('balde-'+S.code.toLowerCase());
+    NR.onPeers(ch=>{
+      let changed=false;
+      for(const p of ch.peers){
+        if(p.sameTab) continue;
+        const pr=p.presence||{};
+        if(pr.r==='p'&&Array.isArray(pr.w)){
+          const w=pr.w.filter(x=>typeof x==='string').map(x=>x.trim().slice(0,40)).filter(Boolean).slice(0,15);
+          const nm=typeof pr.nm==='string'?pr.nm.slice(0,30):'';
+          const prev=S.remote[p.peer];
+          if(!prev||prev.nm!==nm||prev.w.join('|')!==w.join('|')){
+            if(w.length) S.remote[p.peer]={nm,w}; else delete S.remote[p.peer];
+            changed=true;
+          }
+        }
+      }
+      if(changed){save();if(S.phase==='words')render();}
+    });
+    render();
+  }catch(e){NR=null;}
+}
+function announce(){
+  if(!NR||S.phase==='join') return;
+  const st={setup:'Montando os times',words:'Juntando palavras',ready:S.cur?'Vez de '+pname(S.cur.t,S.cur.p):'',play:S.cur?pname(S.cur.t,S.cur.p)+' está jogando':'',review:'Conferindo acertos',roundEnd:'Fim da rodada',final:'Fim de jogo'}[S.phase]||'';
+  const inGame=['ready','play','review','roundEnd','final'].includes(S.phase);
+  NR.presence({r:'h',per:S.per,rd:inGame?S.round+1:0,st:st.slice(0,80),sc:S.teams.map((tm,t)=>({n:tm.name.slice(0,30),s:totals()[t]}))}).catch(()=>{});
+}
+function hostPresence(){
+  if(!NR) return null;
+  const h=NR.peers().find(p=>!p.sameTab&&p.presence&&p.presence.r==='h');
+  return h?h.presence:null;
+}
+async function joinRoom(code){
+  try{
+    NR=await ROOM.join('balde-'+code.toLowerCase());
+    NR.onPeers(()=>{if(S.phase==='join'){const a=document.activeElement;if(!a||a.tagName!=='INPUT')render();}});
+    render();
+  }catch(e){NR=null;S.err='Não deu para entrar agora. Tente de novo.';render();}
+}
+async function leaveRoom(){try{await NR?.leave()}catch(e){}NR=null;}
+
+/* ---------- events ---------- */
+app.addEventListener('input',e=>{
+  const el=e.target,f=el.dataset.f;
+  if(f==='tname') S.teams[+el.dataset.t].name=el.value;
+  if(f==='pname') S.teams[+el.dataset.t].players[+el.dataset.p]=el.value;
+  if(el.id==='per'||el.id==='secs') readSetup();
+  if(el.id==='jname') S.join.name=el.value;
+  if(/^jw\d+$/.test(el.id)) S.join.words[+el.id.slice(2)]=el.value;
+  if(el.id==='jcode') S.join.code=el.value.toUpperCase();
+  if(el.matches('.chk input')) el.closest('.chk').classList.toggle('off',!el.checked);
+  save();
+});
+app.addEventListener('focusout',()=>{if(S.phase==='join'&&NR)setTimeout(()=>{const a=document.activeElement;if(!a||a.tagName!=='INPUT')render();},50)});
+app.addEventListener('submit',e=>{
+  e.preventDefault();
+  const id=e.target.id;
+  if(id==='wform'){
+    const {t,p}=S.entering;
+    S.words[t+'-'+p]=Array.from({length:S.per},(_,i)=>document.getElementById('w'+i).value.trim()).filter(Boolean);
+    S.entering=null;go('words');
+  }
+  if(id==='jform'){
+    const c=(document.getElementById('jcode').value||'').toUpperCase().replace(/[^A-Z]/g,'');
+    if(c.length!==4){S.err='O código tem 4 letras.';render();return;}
+    S.join.code=c;S.err='';joinRoom(c);
+  }
+  if(id==='pform'){
+    const w=S.join.words.map(x=>x.trim()).filter(Boolean).slice(0,15);
+    if(!S.join.name.trim()){S.err='Coloque seu nome.';render();return;}
+    if(!w.length){S.err='Escreva pelo menos uma palavra.';render();return;}
+    NR.presence({r:'p',nm:S.join.name.trim().slice(0,30),w}).then(()=>{S.join.sent=true;S.err='';render();}).catch(()=>{S.err='Não foi possível enviar. Tente de novo.';render();});
+  }
+});
+app.addEventListener('click',e=>{
+  const b=e.target.closest('[data-a]');if(!b)return;
+  const a=b.dataset.a,t=+b.dataset.t,p=+b.dataset.p;
+  const A={
+    home:()=>go('home'),
+    newgame:()=>{const keep=S.join;S=fresh();S.join=keep;go('setup');hostRoom();},
+    resume:()=>{try{S=Object.assign(fresh(),JSON.parse(localStorage.getItem(KEY)));}catch(e){}restore();},
+    tojoin:()=>go('join'),
+    setup:()=>go('setup'),
+    addp:()=>{S.teams[t].players.push('');render();document.getElementById('p'+t+'_'+(S.teams[t].players.length-1))?.focus();},
+    rmp:()=>{const tm=S.teams[t];tm.players.splice(p,1);if(tm.leader>=tm.players.length||tm.leader===p)tm.leader=0;else if(tm.leader>p)tm.leader--;render();},
+    leader:()=>{S.teams[t].leader=p;render();},
+    addteam:()=>{S.teams.push({name:'Time '+'ABCD'[S.teams.length],players:['',''],leader:0});render();},
+    rmteam:()=>{S.teams.splice(t,1);render();},
+    towords:()=>{readSetup();const err=cleanTeams();if(err){S.err=err;render();return;}go('words');},
+    words:()=>go('words'),
+    enter:()=>{S.entering={t,p};go('enter');setTimeout(()=>document.getElementById('w0')?.focus(),50);},
+    start:()=>{
+      const n=allWords().length;
+      const missing=S.teams.flatMap((tm,ti)=>tm.players.map((_,pi)=>(S.words[ti+'-'+pi]||[]).length?null:pname(ti,pi))).filter(Boolean);
+      if(missing.length&&!Object.keys(S.remote).length) ask(`Ainda sem palavras: ${missing.join(', ')}. Começar mesmo assim com ${n} palavras?`,'Começar',startGame);
+      else startGame();
+    },
+    go:()=>beginTurn(),
+    hit:()=>{S.guessed.push(S.word);beep(990,.06);draw();if(S.word==null){endTurn();return;}render();},
+    skip:()=>{if(!S.pool.length)return;const w=S.word;draw();S.pool.unshift(w);render();},
+    stop:()=>ask('Encerrar a vez agora?','Encerrar',endTurn),
+    confirm:()=>confirmReview(),
+    nextround:()=>{S.round++;S.pool=shuffle(allWords());go('ready');},
+    final:()=>go('final'),
+    again:()=>{startGame();},
+    reset:()=>ask('Apagar tudo e começar do zero?','Apagar',()=>{leaveRoom();S=fresh();go('home');}),
+    menu:()=>{dlg.innerHTML=`<div class="dialog"><div class="card"><h3>Menu</h3>${scoreBox()}<button data-m="skipturn">Pular a vez de ${esc(pname(S.cur.t,S.cur.p))}</button><button class="no" data-m="reset">Encerrar jogo</button><button class="ghost" data-m="close">Fechar</button></div></div>`;
+      dlg.onclick=ev=>{const m=ev.target.closest('[data-m]')?.dataset.m;if(!m)return;dlg.innerHTML='';
+        if(m==='skipturn'){advanceTurn();render();}
+        if(m==='reset')A.reset();};},
+    addw:()=>{S.join.words.push('');render();document.getElementById('jw'+(S.join.words.length-1))?.focus();},
+    editw:()=>{S.join.sent=false;render();},
+    leave:()=>{leaveRoom();S.join.sent=false;go('home');}
+  };
+  A[a]&&A[a]();
+});
+
+/* ---------- boot ---------- */
+function restore(){
+  if(S.phase==='play'){
+    if(Date.now()>=S.endAt){render();endTurn();return;}
+  }
+  if(S.phase==='join'){S.phase='home';}
+  render();
+  if(['setup','words','ready','play','review','roundEnd','final'].includes(S.phase)) hostRoom();
+}
+function start(d){
+  if(d&&d.phase){S=Object.assign(fresh(),d);restore();}
+  else render();
+}
+window.claude?.hot?.snapshot?.(()=>S);
+if(window.claude?.hot?.ready) window.claude.hot.ready(start); else start(window.claude?.hot?.data??{});
+
+if(window.claude?.use){
+  window.claude.use('room').then(r=>{
+    if(!r) return;
+    ROOM=r;
+    if(['setup','words','ready','play','review','roundEnd','final'].includes(S.phase)) hostRoom();
+    else if(S.phase==='home') render();
+  }).catch(()=>{});
+}
+}
+</script>
+</body>
+</html>
